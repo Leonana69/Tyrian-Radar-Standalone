@@ -1,3 +1,4 @@
+using Il2CppInterop.Runtime.Attributes;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
@@ -9,15 +10,15 @@ namespace Radar
     /// </summary>
     public class PolygonGraphic : Graphic
     {
+        public PolygonGraphic(System.IntPtr pointer) : base(pointer) { }
+
         /// <summary>Width of the alpha falloff around the polygon, in pixels.</summary>
         public float edgeFade = 8f;
 
         /// <summary>Reused across rebuilds so a per-frame polygon update does not allocate.</summary>
         private readonly List<Vector2> _points = new List<Vector2>();
-        private readonly List<Vector3> _vertices = new List<Vector3>();
-        private readonly List<int> _triangles = new List<int>();
-        private readonly List<Color32> _colors = new List<Color32>();
 
+        [HideFromIl2Cpp]
         public void UpdatePolygon(IList<Vector2> newPoints)
         {
             _points.Clear();
@@ -27,15 +28,10 @@ namespace Radar
             SetVerticesDirty();
         }
 
-        [System.Obsolete("Required for compatibility with EFT's legacy uGUI mesh path.")]
-        protected override void OnPopulateMesh(Mesh mesh)
+        public override void OnPopulateMesh(VertexHelper mesh)
         {
             mesh.Clear();
             if (_points.Count < 3) return;
-
-            _vertices.Clear();
-            _triangles.Clear();
-            _colors.Clear();
 
             Vector2 centroid = Vector2.zero;
             foreach (Vector2 point in _points)
@@ -46,7 +42,7 @@ namespace Radar
             Color32 transparent = new Color(color.r, color.g, color.b, 0f);
 
             // Vertex 0 is the opaque centre that every edge quad fans back to.
-            AddVertex(centroid, solid);
+            mesh.AddVert(centroid, solid, Vector4.zero);
 
             for (int i = 0; i < _points.Count; i++)
             {
@@ -57,33 +53,16 @@ namespace Radar
                 Vector2 outer1 = p1 + (p1 - centroid).normalized * edgeFade;
                 Vector2 outer2 = p2 + (p2 - centroid).normalized * edgeFade;
 
-                int i0 = _vertices.Count;
-                AddVertex(p1, solid);
-                AddVertex(p2, solid);
-                AddVertex(outer2, transparent);
-                AddVertex(outer1, transparent);
+                int i0 = mesh.currentVertCount;
+                mesh.AddVert(p1, solid, Vector4.zero);
+                mesh.AddVert(p2, solid, Vector4.zero);
+                mesh.AddVert(outer2, transparent, Vector4.zero);
+                mesh.AddVert(outer1, transparent, Vector4.zero);
 
-                AddTriangle(0, i0, i0 + 1);           // centre fan
-                AddTriangle(i0 + 1, i0 + 2, i0 + 3);  // feathered skirt
-                AddTriangle(i0 + 3, i0, i0 + 1);
+                mesh.AddTriangle(0, i0, i0 + 1);           // centre fan
+                mesh.AddTriangle(i0 + 1, i0 + 2, i0 + 3);  // feathered skirt
+                mesh.AddTriangle(i0 + 3, i0, i0 + 1);
             }
-
-            mesh.SetVertices(_vertices);
-            mesh.SetTriangles(_triangles, 0);
-            mesh.SetColors(_colors);
-        }
-
-        private void AddVertex(Vector2 position, Color32 color)
-        {
-            _vertices.Add(new Vector3(position.x, position.y, 0f));
-            _colors.Add(color);
-        }
-
-        private void AddTriangle(int index0, int index1, int index2)
-        {
-            _triangles.Add(index0);
-            _triangles.Add(index1);
-            _triangles.Add(index2);
         }
     }
 }

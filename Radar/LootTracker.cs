@@ -1,6 +1,7 @@
 using EFT;
 using EFT.Interactive;
 using EFT.InventoryLogic;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
@@ -25,15 +26,19 @@ namespace Radar
 
         private readonly GameWorld _gameWorld;
         private readonly Player _player;
-        private readonly IReadOnlyDictionary<MongoID, EWishlistGroup>? _wishlist;
+        private readonly Il2CppSystem.Collections.Generic.IReadOnlyDictionary<MongoID, EWishlistGroup>? _wishlist;
 
         private readonly Dictionary<string, BlipOther> _blips = new Dictionary<string, BlipOther>();
 
-        /// <summary>
-        /// Containers we have subscribed to, by owner id. Never cleared during a raid: the add/remove
-        /// handlers stay attached, so re-subscribing on a rebuild would double up the events.
-        /// </summary>
-        private readonly Dictionary<string, Transform> _containerTransforms = new Dictionary<string, Transform>();
+        private ItemPricing? _pricing;
+        private bool _waitingForPrices;
+        private readonly Dictionary<string, Action> _unsubscribe = new();
+
+        // IL2CPP can share native generic method bodies across dictionary instantiations.
+        // Observe only this world's loose loot instead of patching DictionaryListHydra.Add/Remove.
+        private int _lootVersion;
+        private HashSet<string> _loose = new();
+        private HashSet<string> _nextLoose = new();
 
         private Quadtree? _tree;
 
@@ -49,13 +54,25 @@ namespace Radar
         {
             _gameWorld = gameWorld;
             _player = player;
-            _wishlist = player.Profile?.WishlistManager.GetWishlist();
+            _wishlist = player.Profile?.WishlistManager?.GetWishlist();
         }
 
         /// <summary>Rescans every item owner in the world and rebuilds the spatial index.</summary>
         public void Rebuild()
         {
             Clear();
+            try
+            {
+                _pricing ??= new ItemPricing();
+            }
+            catch (Exception e)
+            {
+                RadarPlugin.Logger.LogWarning($"Could not initialize loot prices: {e}");
+                return;
+            }
+
+            _waitingForPrices = !_pricing.Ready;
+            if (_waitingForPrices) return;
 
             float xMin = float.MaxValue, xMax = float.MinValue;
             float zMin = float.MaxValue, zMax = float.MinValue;
@@ -68,20 +85,30 @@ namespace Radar
                 IItemOwner owner = entry.Key;
                 Transform transform = entry.Value.Transform;
 
-                if (transform == null || owner.RootItem.Name.StartsWith(PlayerInventoryPrefix))
+                Item rootItem = owner.RootItem;
+                if (transform == null || rootItem == null || rootItem.Name.StartsWith(PlayerInventoryPrefix))
                     continue;
 
                 if (!owner.ContainerName.StartsWith(DrawerPrefix) && !seenPositions.Add(transform.position))
                     continue;
 
-                Item rootItem = owner.Items.First();
-                Add(owner.ID, rootItem, transform);
+                string id = owner.ID;
+                Add(id, rootItem, transform);
 
-                if (rootItem.IsContainer && !_containerTransforms.ContainsKey(owner.ID))
+                if (rootItem.IsContainer && !_unsubscribe.ContainsKey(id))
                 {
-                    _containerTransforms[owner.ID] = transform;
-                    owner.AddItemEvent += args => OnContainerAddItem(owner, args);
-                    owner.RemoveItemEvent += args => OnContainerRemoveItem(owner, args);
+                    // Keep the native delegates so they can be detached on rebuild or raid exit.
+                    Il2CppSystem.Action<AddItemEventArgs> added =
+                        new Action<AddItemEventArgs>(_ => RefreshContainer(id, rootItem, transform));
+                    Il2CppSystem.Action<RemoveItemEventArgs> removed =
+                        new Action<RemoveItemEventArgs>(_ => RefreshContainer(id, rootItem, transform));
+                    owner.add_AddItemEvent(added);
+                    owner.add_RemoveItemEvent(removed);
+                    _unsubscribe[id] = () =>
+                    {
+                        owner.remove_AddItemEvent(added);
+                        owner.remove_RemoveItemEvent(removed);
+                    };
                 }
 
                 Vector3 position = transform.position;
@@ -90,6 +117,10 @@ namespace Radar
                 zMin = Mathf.Min(zMin, position.z);
                 zMax = Mathf.Max(zMax, position.z);
             }
+
+            SyncLooseLoot(initial: true);
+            if (xMin > xMax)
+                xMin = xMax = zMin = zMax = 0;
 
             _tree = new Quadtree(Rect.MinMaxRect(
                 xMin - BoundsPaddingX, zMin - BoundsPaddingZ,
@@ -103,11 +134,7 @@ namespace Radar
         }
 
         /// <summary>Registers an item if it clears the value or wishlist filter.</summary>
-        /// <param name="lazyUpdate">
-        /// Defer sampling the transform until the blip is first drawn. Items the game has just spawned
-        /// have not settled yet, so reading their position immediately gives the wrong answer.
-        /// </param>
-        public void Add(string id, Item item, Transform transform, bool lazyUpdate = false)
+        private void Add(string id, Item item, Transform transform)
         {
             if (item.Name.StartsWith(PlayerInventoryPrefix))
                 return;
@@ -120,14 +147,14 @@ namespace Radar
             // Re-registering the same id would otherwise strand the previous blip's GameObject.
             Remove(id);
 
-            var blip = new BlipOther(id, transform, lazyUpdate, wishlisted ? BlipKind.WishlistLoot : BlipKind.Loot);
+            var blip = new BlipOther(id, transform, wishlisted ? BlipKind.WishlistLoot : BlipKind.Loot);
             _blips[id] = blip;
             _tree?.Insert(blip);
         }
 
-        public void Remove(string id)
+        private void Remove(string id)
         {
-            if (!_blips.TryGetValue(id, out BlipOther blip))
+            if (!_blips.TryGetValue(id, out var blip))
                 return;
 
             _blips.Remove(id);
@@ -135,14 +162,45 @@ namespace Radar
             blip.DestroyBlip();
         }
 
-        public void RemoveByKey(int key)
+        private void SyncLooseLoot(bool initial = false)
         {
-            LootItem item = _gameWorld.LootItems.GetByKey(key);
-            Remove(item.ItemId);
+            var items = _gameWorld.LootItems._iteration;
+            if (!initial && _lootVersion == items._version)
+                return;
+
+            _lootVersion = items._version;
+            _nextLoose.Clear();
+            foreach (LootItem loot in items)
+            {
+                if (loot == null) continue;
+                string id = loot.ItemOwner?.ID ?? loot.ItemId;
+                if (string.IsNullOrEmpty(id)) continue;
+
+                _nextLoose.Add(id);
+                if (!initial && !_loose.Contains(id) && loot.Item != null && loot.TrackableTransform != null)
+                    Add(id, loot.Item, loot.TrackableTransform);
+            }
+
+            foreach (string id in _loose)
+            {
+                if (_nextLoose.Contains(id)) continue;
+                if (_unsubscribe.Remove(id, out var unsubscribe))
+                    unsubscribe();
+                Remove(id);
+            }
+
+            (_nextLoose, _loose) = (_loose, _nextLoose);
         }
 
         public void Clear()
         {
+            _waitingForPrices = false;
+            foreach (var unsubscribe in _unsubscribe.Values)
+                unsubscribe();
+            _unsubscribe.Clear();
+            _loose.Clear();
+            _nextLoose.Clear();
+
             foreach (BlipOther blip in _blips.Values)
                 blip.DestroyBlip();
 
@@ -162,16 +220,20 @@ namespace Radar
         /// </summary>
         public void Tick()
         {
-            if (Time.time - _lastScanTime < RadarConfig.ScanInterval.Value)
+            if (_waitingForPrices && _pricing!.Ready)
+                Rebuild();
+
+            if (_tree == null || Time.time - _lastScanTime < RadarConfig.ScanInterval.Value)
                 return;
 
             _lastScanTime = Time.time;
+            SyncLooseLoot();
 
             (_previouslyVisible, _visible) = (_visible, _previouslyVisible);
             _visible.Clear();
 
             Vector3 position = _player.Transform.position;
-            _tree?.QueryRange(new Vector2(position.x, position.z), RadarConfig.OuterRange.Value, _visible);
+            _tree.QueryRange(new Vector2(position.x, position.z), RadarConfig.OuterRange.Value, _visible);
 
             _visibleSet.Clear();
             foreach (BlipOther blip in _visible)
@@ -195,46 +257,21 @@ namespace Radar
                 blip.Update();
         }
 
-        private void OnContainerAddItem(IItemOwner owner, AddItemEventArgs args)
+        private void RefreshContainer(string id, Item root, Transform transform)
         {
-            bool wishlisted = IsWishlisted(args.Item);
-            if (!wishlisted && !IsValuable(args.Item))
-                return;
+            if (transform == null) return;
 
-            if (!_blips.ContainsKey(owner.ID))
-            {
-                if (_containerTransforms.TryGetValue(owner.ID, out Transform transform))
-                    Add(owner.ID, owner.Items.First(), transform);
-            }
-            else if (wishlisted && IsWishlisted(owner.Items.First()))
-            {
-                SetKind(owner.ID, BlipKind.WishlistLoot);
-            }
-        }
-
-        private void OnContainerRemoveItem(IItemOwner owner, RemoveItemEventArgs args)
-        {
-            if (!IsWishlisted(args.Item) && !IsValuable(args.Item))
-                return;
-
-            Item root = owner.Items.First();
-            bool stillWishlisted = IsWishlisted(root);
-            bool stillValuable = IsValuable(root);
-
-            if (!stillWishlisted && !stillValuable)
-                Remove(owner.ID);
-            else if (!stillWishlisted)
-                SetKind(owner.ID, BlipKind.Loot);
-        }
-
-        private void SetKind(string id, BlipKind kind)
-        {
-            if (_blips.TryGetValue(id, out BlipOther blip))
-                blip.SetKind(kind);
+            bool wishlisted = RadarConfig.WishlistLootEnabled.Value && IsWishlisted(root);
+            if (!wishlisted && !IsValuable(root))
+                Remove(id);
+            else if (_blips.TryGetValue(id, out var blip))
+                blip.SetKind(wishlisted ? BlipKind.WishlistLoot : BlipKind.Loot);
+            else
+                Add(id, root, transform);
         }
 
         /// <summary>True when the item - or anything inside it - beats the configured price threshold.</summary>
-        private static bool IsValuable(Item item)
+        private bool IsValuable(Item item)
         {
             if (!item.IsContainer)
                 return PriceOf(item) > RadarConfig.LootThreshold.Value;
@@ -246,9 +283,9 @@ namespace Radar
             return best > RadarConfig.LootThreshold.Value;
         }
 
-        private static int PriceOf(Item item)
+        private int PriceOf(Item item)
         {
-            int price = ItemPricing.GetBestPrice(item);
+            int price = _pricing!.GetBestPrice(item);
             if (!RadarConfig.LootValuePerSlot.Value)
                 return price;
 

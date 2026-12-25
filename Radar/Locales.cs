@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 
 namespace Radar
 {
@@ -219,8 +219,8 @@ namespace Radar
         {
             string language = RadarConfig.Language.Value;
 
-            if (Translations.TryGetValue(language, out Dictionary<string, string> strings) &&
-                strings.TryGetValue(key, out string translated))
+            if (Translations.TryGetValue(language, out var strings) &&
+                strings.TryGetValue(key, out var translated))
                 return translated;
 
             return Translations[FallbackLanguage][key];

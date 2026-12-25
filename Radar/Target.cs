@@ -57,19 +57,8 @@ namespace Radar
 
         protected Target()
         {
-            blip = Object.Instantiate(AssetFileManager.RadarBlipHudPrefab);
-            blip.transform.SetParent(RadarHudLayout.BorderTransform);
-            blip.transform.SetAsLastSibling();
-            blip.transform.localPosition = Vector3.zero;
-            blip.transform.localRotation = Quaternion.identity;
-
-            if (blip.transform.Find("Blip/RadarEnemyBlip") is RectTransform blipTransform)
-            {
-                blipImage = blipTransform.GetComponent<Image>();
-                blipImage.color = Color.clear;
-            }
-
-            blip.SetActive(true);
+            blipImage = RadarHudLayout.CreateBlip();
+            blip = blipImage.gameObject;
         }
 
         public void DestroyBlip() => Object.Destroy(blip);

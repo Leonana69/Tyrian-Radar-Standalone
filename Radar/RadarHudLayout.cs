@@ -1,3 +1,4 @@
+using Il2CppInterop.Runtime;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -52,26 +53,66 @@ namespace Radar
         private GameObject? _compassGlass;
         private bool _compassVisible;
 
+        // Build the Unity 6 hierarchy from the original PNGs and prefab dimensions. The bundled
+        // Unity 2019 prefabs reference the old uGUI scripts.
+        public static GameObject CreateRoot(GameObject camera)
+        {
+            var root = new GameObject("RadarHUD", Il2CppType.Of<RectTransform>());
+            root.SetActive(false);
+            root.transform.SetParent(camera.transform, false);
+            root.AddComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
+            var scaler = root.AddComponent<CanvasScaler>();
+            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+            scaler.referenceResolution = new Vector2(1920, 1080);
+            scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
+            return root;
+        }
+
+        private static RectTransform CreateRect(string name, Transform parent, Vector2 size)
+        {
+            var obj = new GameObject(name, Il2CppType.Of<RectTransform>());
+            var rect = obj.GetComponent<RectTransform>();
+            rect.SetParent(parent, false);
+            rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0.5f, 0.5f);
+            rect.anchoredPosition = Vector2.zero;
+            rect.sizeDelta = size;
+            return rect;
+        }
+
+        private Image CreateLayer(string name, Sprite sprite)
+        {
+            var rect = CreateRect(name, _baseTransform, sprite.rect.size);
+            rect.localScale = Vector3.one * 0.712037f;
+            var image = rect.gameObject.AddComponent<Image>();
+            image.raycastTarget = false;
+            image.sprite = sprite;
+            return image;
+        }
+
+        public static Image CreateBlip()
+        {
+            var rect = CreateRect("RadarEnemyBlip", BorderTransform, new Vector2(16, 16));
+            var image = rect.gameObject.AddComponent<Image>();
+            image.raycastTarget = false;
+            image.color = Color.clear;
+            return image;
+        }
+
         public RadarHudLayout(Transform hudRoot, GameObject fpsCamera)
         {
             _hudRoot = hudRoot;
             _fpsCamera = fpsCamera;
-
-            _baseTransform = (RectTransform)hudRoot.Find("Radar");
+            _canvas = hudRoot.GetComponent<Canvas>();
+            _baseTransform = CreateRect("Radar", hudRoot, new Vector2(1532, 769));
+            _baseTransform.anchorMin = _baseTransform.anchorMax = Vector2.zero;
             _baseObject = _baseTransform.gameObject;
             _initialScale = _baseTransform.localScale;
 
-            BorderTransform = (RectTransform)hudRoot.Find("Radar/RadarBorder");
-            BorderTransform.SetAsLastSibling();
-            _borderImage = BorderTransform.GetComponent<Image>();
-
-            PulseTransform = (RectTransform)hudRoot.Find("Radar/RadarPulse");
-            _pulseImage = PulseTransform.GetComponent<Image>();
-
-            _backgroundImage = hudRoot.Find("Radar/RadarBackground").GetComponent<Image>();
-
-            _canvas = hudRoot.GetComponentInChildren<Canvas>();
-
+            _backgroundImage = CreateLayer("RadarBackground", AssetFileManager.Background);
+            _pulseImage = CreateLayer("RadarPulse", AssetFileManager.Pulse);
+            PulseTransform = _pulseImage.rectTransform;
+            _borderImage = CreateLayer("RadarBorder", AssetFileManager.Border);
+            BorderTransform = _borderImage.rectTransform;
             SetBackgroundColor(RadarConfig.BackgroundColor.Value);
         }
 
@@ -148,7 +189,7 @@ namespace Radar
 
         private void ApplyNormalMode()
         {
-            RadarPlugin.Log.LogDebug("Radar HUD: screen overlay mode");
+            RadarPlugin.Logger.LogDebug("Radar HUD: screen overlay mode");
 
             _compassGlass = null;
             if (_canvas != null)
@@ -157,7 +198,7 @@ namespace Radar
                 _canvas.worldCamera = null;
             }
 
-            _hudRoot.SetParent(_fpsCamera.transform);
+            _hudRoot.SetParent(_fpsCamera.transform, false);
             _hudRoot.rotation = Quaternion.identity;
 
             ApplyPosition();
@@ -169,7 +210,7 @@ namespace Radar
 
         private void ApplyCompassMode()
         {
-            RadarPlugin.Log.LogDebug("Radar HUD: compass mode");
+            RadarPlugin.Logger.LogDebug("Radar HUD: compass mode");
 
             if (_canvas != null)
             {

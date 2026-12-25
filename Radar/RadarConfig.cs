@@ -1,3 +1,4 @@
+using BepInEx.Unity.IL2CPP.Configuration;
 using BepInEx.Configuration;
 using UnityEngine;
 

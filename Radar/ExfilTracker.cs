@@ -30,14 +30,14 @@ namespace Radar
                 if (!point.InfiltrationMatch(_player))
                     continue;
 
-                RadarPlugin.Log.LogDebug($"Exfil {point.Settings.Name} ({point.Status}) at {point.transform.position}");
-                _blips.Add(new BlipOther(point.Id, point.transform, false, BlipKind.Exfil));
+                RadarPlugin.Logger.LogDebug($"Exfil {point.Settings.Name} ({point.Status}) at {point.transform.position}");
+                _blips.Add(new BlipOther(point.Id, point.transform, BlipKind.Exfil));
             }
 
             foreach (TransitPoint transit in LocationScene.GetAllObjects<TransitPoint>())
             {
-                RadarPlugin.Log.LogDebug($"Transit {transit.name} (enabled: {transit.Enabled}) at {transit.transform.position}");
-                _blips.Add(new BlipOther(transit.name, transit.transform, false, BlipKind.Transit));
+                RadarPlugin.Logger.LogDebug($"Transit {transit.name} (enabled: {transit.Enabled}) at {transit.transform.position}");
+                _blips.Add(new BlipOther(transit.name, transit.transform, BlipKind.Transit));
             }
         }
 

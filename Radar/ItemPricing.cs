@@ -1,45 +1,37 @@
 using Comfort.Common;
 using EFT;
 using EFT.InventoryLogic;
-using SPT.Common.Http;
-using SPT.Reflection.Utils;
-using Newtonsoft.Json;
+using SPTushonka.Common.Http;
+using SPTushonka.Reflection.Il2Cpp;
+using SPTushonka.Reflection.Utils;
 using System;
-using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
 
 namespace Radar
 {
-    /// <summary>Lazily resolved handle to the client's backend session.</summary>
-    internal static class EftSession
-    {
-        private static IEftSession? _session;
-
-        public static IEftSession Current => _session ??= ClientAppUtils.GetMainApp().GetClientBackEndSession();
-    }
-
     internal static class TraderExtensions
     {
-        public static async Task UpdateSupplyData(this EFT.Trading.Trader trader)
+        public static async Task UpdateSupplyData(this EFT.Trading.Trader trader, IEftSession session)
         {
             try
             {
-                Result<SupplyData> result = await EftSession.Current.GetSupplyData(trader.Id);
+                Result<SupplyData> result = await session.GetSupplyData(trader.Id).AsManaged();
                 if (result.Succeed)
                     trader._supplyData = result.Value;
                 else
-                    RadarPlugin.Log.LogWarning($"Failed to download supply data for trader {trader.Id}");
+                    RadarPlugin.Logger.LogWarning($"Failed to download supply data for trader {trader.Id}");
             }
             catch (Exception e)
             {
-                RadarPlugin.Log.LogWarning($"Error updating supply data for trader {trader.Id}: {e}");
+                RadarPlugin.Logger.LogWarning($"Error updating supply data for trader {trader.Id}: {e}");
             }
         }
     }
@@ -92,9 +84,6 @@ namespace Radar
         /// </summary>
         public static double? FetchPrice(string templateId)
         {
-            if (!EftSession.Current.RagFair.Available)
-                return null;
-
             if (!Cache.TryGetValue(templateId, out CachedPrice cached))
             {
                 _ = QueryAndCacheAsync(templateId);
@@ -118,7 +107,7 @@ namespace Radar
             string response;
             try
             {
-                string json = JsonConvert.SerializeObject(new FleaPriceRequest(templateId));
+                string json = JsonSerializer.Serialize(new { templateId });
                 byte[] reply = await RequestHandler.HttpClient.PostAsync(PricePath, Encoding.UTF8.GetBytes(json));
                 response = Encoding.UTF8.GetString(reply);
             }
@@ -145,13 +134,6 @@ namespace Radar
             return price;
         }
 
-        private sealed class FleaPriceRequest
-        {
-            public string templateId;
-
-            public FleaPriceRequest(string templateId) => this.templateId = templateId;
-        }
-
         private readonly struct CachedPrice
         {
             public double Price { get; }
@@ -168,58 +150,53 @@ namespace Radar
     /// <summary>
     /// Works out what an item is worth, taking the better of the flea price and the best trader offer.
     /// </summary>
-    internal static class ItemPricing
+    internal sealed class ItemPricing
     {
-        /// <summary>Ragfair price table, downloaded once per raid.</summary>
-        private static Dictionary<string, float>? _fleaPrices;
+        private readonly IEftSession _session;
+        private readonly EFT.Trading.Trader[] _traders;
+        private readonly Dictionary<string, int> _traderPrices = new();
+        private readonly Task _loading;
+        private Il2CppSystem.Collections.Generic.Dictionary<string, float>? _fleaPrices;
 
-        /// <summary>Best trader offer per item name; trader prices do not move during a raid.</summary>
-        private static readonly Dictionary<string, int> TraderPrices = new Dictionary<string, int>();
+        public bool Ready => _loading.IsCompleted;
 
-        private static bool _initStarted;
-
-        internal static bool Ready { get; private set; }
-
-        /// <summary>Downloads trader supply data and the ragfair price table in the background.</summary>
-        public static void Init(MonoBehaviour coroutineRunner)
+        public ItemPricing()
         {
-            if (_initStarted) return;
-
-            _initStarted = true;
-            coroutineRunner.StartCoroutine(InitCoroutine());
+            _session = ClientAppUtils.GetClientApp().GetClientBackEndSession();
+            _traders = _session.Traders.ToArray();
+            _loading = LoadPrices();
         }
 
-        public static int GetBestPrice(Item item) => Mathf.Max(GetFleaPrice(item), GetBestTraderPrice(item));
-
-        private static IEnumerator InitCoroutine()
+        private async Task LoadPrices()
         {
-            var traderTasks = EftSession.Current.Traders.Select(trader => trader.UpdateSupplyData()).ToList();
-
-            bool fleaPricesCompleted = false;
-            EftSession.Current.RagfairGetPrices(result =>
+            try
             {
-                if (result.Succeed && result.Value != null)
-                    _fleaPrices = result.Value;
-                else
-                    RadarPlugin.Log.LogWarning("Failed to get ragfair price table");
+                var supply = Task.WhenAll(_traders.Select(trader => trader.UpdateSupplyData(_session)));
+                var flea = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _session.RagfairGetPrices(result =>
+                {
+                    if (result.Succeed && result.Value != null)
+                        _fleaPrices = result.Value;
+                    else
+                        RadarPlugin.Logger.LogWarning("Failed to get ragfair price table");
 
-                fleaPricesCompleted = true;
-            });
+                    flea.TrySetResult();
+                });
 
-            while (traderTasks.Any(task => !task.IsCompleted))
-                yield return null;
-
-            while (!fleaPricesCompleted)
-                yield return null;
-
-            Ready = true;
+                await Task.WhenAll(supply, flea.Task).WaitAsync(TimeSpan.FromSeconds(30));
+            }
+            catch (Exception e)
+            {
+                RadarPlugin.Logger.LogWarning($"Using available item prices: {e.Message}");
+            }
         }
 
-        private static int GetFleaPrice(Item item)
+        public int GetBestPrice(Item item) => Mathf.Max(GetFleaPrice(item), GetBestTraderPrice(item));
+
+        private int GetFleaPrice(Item item)
         {
             string templateId = item.TemplateId;
-
-            if (FleaPriceCache.EndpointAvailable)
+            if (FleaPriceCache.EndpointAvailable && _session.RagFair?.Available == true)
             {
                 double? price = FleaPriceCache.FetchPrice(templateId);
                 if (price != null)
@@ -232,21 +209,11 @@ namespace Radar
             return -1;
         }
 
-        private static int GetBestTraderPrice(Item item)
+        private int GetBestTraderPrice(Item item)
         {
-            if (TraderPrices.TryGetValue(item.Name, out int cached))
+            if (_traderPrices.TryGetValue(item.Name, out int cached))
                 return cached;
 
-            TraderOffer? offer = GetAllTraderOffers(item)?.FirstOrDefault();
-            if (offer == null)
-                return 0;
-
-            TraderPrices[item.Name] = offer.Price;
-            return offer.Price;
-        }
-
-        private static IEnumerable<TraderOffer?>? GetAllTraderOffers(Item item)
-        {
             switch (item.Owner?.OwnerType)
             {
                 case EOwnerType.RagFair:
@@ -261,41 +228,28 @@ namespace Radar
                     break;
             }
 
-            return EftSession.Current.Traders
-                .Select(trader => GetTraderOffer(item, trader))
-                .Where(offer => offer != null)
-                .OrderByDescending(offer => offer?.Price * offer?.Course);
-        }
-
-        private static TraderOffer? GetTraderOffer(Item item, EFT.Trading.Trader trader)
-        {
-            if (trader._supplyData == null)
-                return null;
-
-            var result = trader.GetUserItemPrice(item);
-            return result == null
-                ? null
-                : new TraderOffer(
-                    trader.LocalizedName,
-                    result.Value.Amount,
-                    trader.CurrencyCourses[result.Value.CurrencyId],
-                    item.StackObjectsCount);
-        }
-
-        public sealed class TraderOffer
-        {
-            public string Name { get; }
-            public int Price { get; }
-            public double Course { get; }
-            public int Count { get; }
-
-            public TraderOffer(string name, int price, double course, int count)
+            int best = 0;
+            foreach (var trader in _traders)
             {
-                Name = name;
-                Price = price;
-                Course = course;
-                Count = count;
+                if (trader._supplyData == null)
+                    continue;
+
+                var offer = trader.GetUserItemPrice(item);
+                if (offer == null || !offer.HasValue)
+                    continue;
+
+                var price = offer.Value;
+                var currency = price.CurrencyId;
+                double rate = 1;
+                if (currency != null && currency.HasValue &&
+                    !trader.CurrencyCourses.TryGetValue(currency.Value, out rate))
+                    continue;
+
+                best = Math.Max(best, (int)(price.Amount * rate));
             }
+
+            _traderPrices[item.Name] = best;
+            return best;
         }
     }
 }

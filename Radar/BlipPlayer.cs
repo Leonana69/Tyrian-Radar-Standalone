@@ -117,7 +117,7 @@ namespace Radar
 
             if (_outline == null && RadarConfig.CorpseTypeEnabled.Value)
             {
-                _outline = blipImage.GetOrAddComponent<Outline>();
+                _outline = blipImage.gameObject.AddComponent<Outline>();
                 _outline.effectDistance = new Vector2(1, -1);
             }
             else if (_outline != null && !RadarConfig.CorpseTypeEnabled.Value)

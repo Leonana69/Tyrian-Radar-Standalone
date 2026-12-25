@@ -1,30 +1,26 @@
 using BepInEx.Configuration;
-using Comfort.Common;
 using EFT;
-using EFT.InventoryLogic;
+using Il2CppInterop.Runtime.Attributes;
+using SPTushonka.Reflection.Il2Cpp;
 using System.Collections;
 using System.Collections.Generic;
-using System.Linq;
 using UnityEngine;
 
 namespace Radar
 {
     /// <summary>
     /// Drives the radar: owns the HUD layout, the trackers and the per-frame update loop.
-    /// Attached to the HUD prefab instance by <see cref="InRaidRadarManager"/>.
+    /// Attached to the HUD by <see cref="InRaidRadarManager"/>.
     /// </summary>
     public class HaloRadar : MonoBehaviour
     {
-        private const string FpsCameraName = "FPS Camera";
+        public HaloRadar(System.IntPtr pointer) : base(pointer) { }
 
         /// <summary>Fire Mode sweeps players far more often, so muzzle flashes register promptly.</summary>
         private const float FireModeScanInterval = 0.1f;
 
         /// <summary>Slowest the pulse sweep may run, in seconds per revolution.</summary>
         private const float MinPulseInterval = 1f;
-
-        /// <summary>False until a raid is live, so the Harmony patches know not to call in.</summary>
-        public bool InGame { get; private set; }
 
         private readonly Dictionary<string, BlipPlayer> _players = new Dictionary<string, BlipPlayer>();
 
@@ -40,53 +36,27 @@ namespace Radar
         private float _pulseInterval = MinPulseInterval;
         private float _lastPlayerScanTime;
 
-        // --- Called by the Harmony patches -------------------------------------------------------
-
-        public void AddLoot(string id, Item item, Transform transform, bool lazyUpdate = false) =>
-            _loot.Add(id, item, transform, lazyUpdate);
-
-        public void RemoveLootByKey(int key) => _loot.RemoveByKey(key);
-
         public void UpdateFireTime(string profileId)
         {
-            if (_players.TryGetValue(profileId, out BlipPlayer blip))
+            if (_players.TryGetValue(profileId, out var blip))
                 blip.UpdateLastFireTime(Time.time);
         }
 
-        // --- Unity lifecycle ---------------------------------------------------------------------
-
-        private void Awake()
+        // The manager creates the HUD inactive so all trackers exist before OnEnable runs.
+        [HideFromIl2Cpp]
+        internal void Initialize(GameWorld world, GameObject camera)
         {
-            if (!Singleton<GameWorld>.Instantiated)
-            {
-                RadarPlugin.Log.LogWarning("GameWorld singleton not found.");
-                Destroy(gameObject);
-                return;
-            }
-
-            _gameWorld = Singleton<GameWorld>.Instance;
-            if (_gameWorld.MainPlayer == null)
-            {
-                RadarPlugin.Log.LogWarning("MainPlayer is null.");
-                Destroy(gameObject);
-                return;
-            }
-
-            _player = _gameWorld.MainPlayer;
-
-            _layout = new RadarHudLayout(transform, GameObject.Find(FpsCameraName));
+            _gameWorld = world;
+            _player = world.MainPlayer;
+            _layout = new RadarHudLayout(transform, camera);
             _loot = new LootTracker(_gameWorld, _player);
             _minefield = new MinefieldTracker(_gameWorld);
             _exfil = new ExfilTracker(_player);
 
             RadarRegion.FillColor = RadarConfig.MinefieldColor.Value;
 
-            ItemPricing.Init(this);
-
-            // Destroy() only takes effect at the end of the frame, so the bail-outs above still let
-            // OnEnable and Update run once. This gate keeps them from touching half-built state.
             _ready = true;
-            RadarPlugin.Log.LogInfo("Radar loaded");
+            RadarPlugin.Logger.LogInfo("Radar loaded");
         }
 
         private void OnEnable()
@@ -96,7 +66,6 @@ namespace Radar
             InitRadar();
             RadarPlugin.Instance.Config.SettingChanged += OnSettingChanged;
             ApplyAllSettings();
-            InGame = true;
         }
 
         private void OnDisable()
@@ -105,7 +74,7 @@ namespace Radar
 
             RadarPlugin.Instance.Config.SettingChanged -= OnSettingChanged;
             StopPulse();
-            InGame = false;
+            _loot.Clear();
         }
 
         private void Update()
@@ -150,13 +119,11 @@ namespace Radar
 
             _lastPlayerScanTime = Time.time;
 
-            IEnumerable<Player> allPlayers = _gameWorld.AllPlayersEverExisted;
-
             // Everyone is already tracked apart from us, so there is nothing to register.
-            if (allPlayers.Count() == _players.Count + 1)
+            if (_gameWorld._allPlayersEverExistedByProfileId.Count == _players.Count + 1)
                 return true;
 
-            foreach (Player player in allPlayers)
+            foreach (Player player in _gameWorld.AllPlayersEverExisted)
             {
                 if (player == null || player == _player)
                     continue;
@@ -193,7 +160,8 @@ namespace Radar
             _layout.ApplyScale();
         }
 
-        private void OnSettingChanged(object sender, SettingChangedEventArgs e)
+        [HideFromIl2Cpp]
+        private void OnSettingChanged(object? sender, SettingChangedEventArgs e)
         {
             // The HUD is torn down while the radar is toggled off; nothing to push settings into.
             if (!gameObject.activeInHierarchy) return;
@@ -238,7 +206,7 @@ namespace Radar
             StopPulse();
 
             if (enable)
-                _pulseCoroutine = StartCoroutine(PulseCoroutine());
+                _pulseCoroutine = StartCoroutine(PulseCoroutine().ToIl2Cpp());
 
             _layout.SetPulseVisible(enable);
         }
@@ -251,6 +219,7 @@ namespace Radar
             _pulseCoroutine = null;
         }
 
+        [HideFromIl2Cpp]
         private IEnumerator PulseCoroutine()
         {
             while (true)
