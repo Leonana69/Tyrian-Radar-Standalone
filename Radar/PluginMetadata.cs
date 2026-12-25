@@ -13,7 +13,7 @@ namespace Radar
         public const string Name = "Leonana69-Radar";
 
         // Change only this value when releasing a new plugin version.
-        public const string Version = "1.3.4";
+        public const string Version = "1.5.0";
         public const string AssemblyVersion = Version + ".0";
     }
 }
