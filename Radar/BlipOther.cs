@@ -15,8 +15,8 @@ namespace Radar
     /// <summary>A blip for a static world object: loot, a mine, an extract or a transit.</summary>
     public class BlipOther : Target
     {
-        /// <summary>Extracts and transits are drawn larger so they read as landmarks, not contacts.</summary>
-        private const float LandmarkScale = 2.0f;
+        private const float ExfilScale = 1.6f;
+        private const float TransitScale = 2.0f;
 
         private static readonly Color ExfilColor = new Color(0.5f, 1.0f, 0f);
         private static readonly Color TransitColor = new Color(1.0f, 0.65f, 0.24f);
@@ -62,19 +62,26 @@ namespace Radar
 
             blipImage.sprite = PickSpriteForHeight(SpritesFor(Kind));
             blipImage.color = blipColor ?? ColorFor(Kind);
-            SetBlipScale(Kind == BlipKind.Exfil || Kind == BlipKind.Transit ? LandmarkScale : 1f);
+            SetBlipScale(Kind switch
+            {
+                BlipKind.Exfil => ExfilScale,
+                BlipKind.Transit => TransitScale,
+                _ => 1f,
+            });
         }
 
         private static Sprite[] SpritesFor(BlipKind kind) => kind switch
         {
             BlipKind.Mine => AssetFileManager.MineBlips,
+            BlipKind.WishlistLoot when !RadarHudLayout.IsClassic => AssetFileManager.Diamonds,
+            BlipKind.Loot when !RadarHudLayout.IsClassic => AssetFileManager.Squares,
             BlipKind.Exfil or BlipKind.Transit => AssetFileManager.ExfiltrationBlips,
             _ => AssetFileManager.LootBlips,
         };
 
         private static Color ColorFor(BlipKind kind) => kind switch
         {
-            BlipKind.Mine => Color.black,
+            BlipKind.Mine => RadarHudLayout.IsClassic ? Color.black : new Color(1f, 0.3f, 0.18f),
             BlipKind.WishlistLoot => RadarConfig.WishlistLootColor.Value,
             BlipKind.Exfil => ExfilColor,
             BlipKind.Transit => TransitColor,

@@ -1,8 +1,6 @@
 using BepInEx.Configuration;
 using EFT;
 using Il2CppInterop.Runtime.Attributes;
-using SPTushonka.Reflection.Il2Cpp;
-using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -32,7 +30,7 @@ namespace Radar
         private ExfilTracker _exfil = null!;
 
         private bool _ready;
-        private Coroutine? _pulseCoroutine;
+        private float _pulsePhase;
         private float _pulseInterval = MinPulseInterval;
         private float _lastPlayerScanTime;
 
@@ -51,7 +49,7 @@ namespace Radar
             _layout = new RadarHudLayout(transform, camera);
             _loot = new LootTracker(_gameWorld, _player);
             _minefield = new MinefieldTracker(_gameWorld);
-            _exfil = new ExfilTracker(_player);
+            _exfil = new ExfilTracker(_player, _layout);
 
             RadarRegion.FillColor = RadarConfig.MinefieldColor.Value;
 
@@ -73,7 +71,6 @@ namespace Radar
             if (!_ready) return;
 
             RadarPlugin.Instance.Config.SettingChanged -= OnSettingChanged;
-            StopPulse();
             _loot.Clear();
         }
 
@@ -81,8 +78,12 @@ namespace Radar
         {
             if (!_ready || _player == null) return;
 
-            if (!RadarConfig.CompassEnabled.Value)
-                _layout.UpdateBorderRotation();
+            _layout.UpdateHeading();
+            if (RadarConfig.PulseEnabled.Value)
+            {
+                _pulsePhase = Mathf.Repeat(_pulsePhase + Time.deltaTime / _pulseInterval, 1f);
+                _layout.UpdateSweep(_pulsePhase);
+            }
 
             _loot.Tick();
             Render(positionUpdate: ScanPlayers());
@@ -96,6 +97,8 @@ namespace Radar
         private void InitRadar()
         {
             _layout.Apply();
+            _lastPlayerScanTime = float.NegativeInfinity;
+            _layout.ApplyStyle(_pulsePhase);
 
             if (RadarConfig.LootEnabled.Value)
                 _loot.Rebuild();
@@ -155,7 +158,7 @@ namespace Radar
         private void ApplyAllSettings()
         {
             _pulseInterval = Mathf.Max(MinPulseInterval, RadarConfig.ScanInterval.Value);
-            TogglePulse(RadarConfig.PulseEnabled.Value);
+            _layout.SetPulseVisible(RadarConfig.PulseEnabled.Value);
             _layout.ApplyPosition();
             _layout.ApplyScale();
         }
@@ -171,9 +174,14 @@ namespace Radar
             ConfigEntryBase changed = e.ChangedSetting;
 
             if (changed == RadarConfig.PulseEnabled)
-                TogglePulse(RadarConfig.PulseEnabled.Value);
-            else if (changed == RadarConfig.BackgroundColor)
-                _layout.SetBackgroundColor(RadarConfig.BackgroundColor.Value);
+                _layout.SetPulseVisible(RadarConfig.PulseEnabled.Value);
+            else if (changed == RadarConfig.Style || changed == RadarConfig.BackgroundColor)
+            {
+                _layout.ApplyStyle(_pulsePhase);
+                _lastPlayerScanTime = float.NegativeInfinity;
+            }
+            else if (changed == RadarConfig.OuterRange)
+                _layout.UpdateRange();
             else if (changed == RadarConfig.CompassEnabled)
                 InitRadar();
             else if (changed == RadarConfig.MinefieldEnabled)
@@ -197,42 +205,6 @@ namespace Radar
                 _loot.Rebuild();
             else
                 _loot.Clear();
-        }
-
-        // --- Pulse animation ---------------------------------------------------------------------
-
-        private void TogglePulse(bool enable)
-        {
-            StopPulse();
-
-            if (enable)
-                _pulseCoroutine = StartCoroutine(PulseCoroutine().ToIl2Cpp());
-
-            _layout.SetPulseVisible(enable);
-        }
-
-        private void StopPulse()
-        {
-            if (_pulseCoroutine == null) return;
-
-            StopCoroutine(_pulseCoroutine);
-            _pulseCoroutine = null;
-        }
-
-        [HideFromIl2Cpp]
-        private IEnumerator PulseCoroutine()
-        {
-            while (true)
-            {
-                // One revolution per pulse interval, sweeping backwards from 360 to 0 degrees.
-                float t = 0f;
-                while (t < 1.0f)
-                {
-                    t += Time.deltaTime / _pulseInterval;
-                    _layout.SetPulseAngle((1f - t) * 360f);
-                    yield return null;
-                }
-            }
         }
     }
 }

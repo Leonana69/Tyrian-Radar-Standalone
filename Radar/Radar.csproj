@@ -32,6 +32,7 @@
 		                    $(BepInExDir)\interop\Il2Cppmscorlib.dll;
 		                    $(BepInExDir)\interop\UnityEngine.CoreModule.dll;
 		                    $(BepInExDir)\interop\UnityEngine.ImageConversionModule.dll;
+		                    $(BepInExDir)\interop\UnityEngine.TextRenderingModule.dll;
 		                    $(BepInExDir)\interop\UnityEngine.UI.dll;
 		                    $(BepInExDir)\interop\UnityEngine.UIModule.dll"
 		           Private="false" />

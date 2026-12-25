@@ -69,7 +69,7 @@ namespace Radar
         {
             if (blip == null || blipImage == null) return;
 
-            Sprite[] targetBlips = AssetFileManager.NormalEnemyBlips;
+            Sprite[] targetBlips = RadarHudLayout.IsClassic ? AssetFileManager.NormalEnemyBlips : AssetFileManager.Dots;
 
             switch (_enemyPlayer.Profile.Info.Side)
             {
@@ -86,7 +86,7 @@ namespace Radar
                             blipImage.color = Color.red;
                             break;
                         default:
-                            targetBlips = AssetFileManager.BossEnemyBlips;
+                            targetBlips = RadarHudLayout.IsClassic ? AssetFileManager.BossEnemyBlips : AssetFileManager.Diamonds;
                             blipImage.color = RadarConfig.BossColor.Value;
                             break;
                     }

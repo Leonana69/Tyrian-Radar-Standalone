@@ -14,9 +14,6 @@ namespace Radar
         /// <summary>Blips sit slightly in front of the radar face so they are not z-fought by it.</summary>
         private const float BlipDepth = -0.01f;
 
-        /// <summary>Compass mode draws the radar rotated 30 degrees relative to the player.</summary>
-        private const float CompassShiftAngle = 0.5235987f;
-
         /// <summary>How far past the outer range off-radar blips are pinned, in metres.</summary>
         private const float OutOfRangeOvershoot = 60f;
 
@@ -55,6 +52,9 @@ namespace Radar
 
         public Vector3 TargetPosition { get; protected set; }
 
+        /// <summary>Position on the rotating contact layer, in radians and local units.</summary>
+        internal (float Bearing, float Radius)? Projection { get; private set; }
+
         protected Target()
         {
             blipImage = RadarHudLayout.CreateBlip();
@@ -65,6 +65,7 @@ namespace Radar
 
         protected void Hide()
         {
+            Projection = null;
             if (blipImage != null)
                 blipImage.color = Color.clear;
         }
@@ -79,7 +80,7 @@ namespace Radar
         }
 
         /// <summary>Squared horizontal distance to the target - avoids a square root when range testing.</summary>
-        protected float SqrPlanarDistance => blipPosition.x * blipPosition.x + blipPosition.z * blipPosition.z;
+        protected internal float SqrPlanarDistance => blipPosition.x * blipPosition.x + blipPosition.z * blipPosition.z;
 
         protected bool IsInRange
         {
@@ -115,45 +116,34 @@ namespace Radar
         {
             if (blip == null) return;
 
-            RectTransform border = RadarHudLayout.BorderTransform;
-            float eulerZ = border.rotation.eulerAngles.z;
-            float shiftAngle;
-
+            // Keep overlay symbols upright as the contact layer rotates underneath them.
             if (!RadarConfig.CompassEnabled.Value)
-            {
-                // Counter-rotate so the sprite stays upright while the radar face spins.
-                blip.transform.localRotation = Quaternion.Euler(0, 0, 360f - eulerZ);
-                shiftAngle = 0f;
-            }
-            else
-            {
-                eulerZ = PlayerTransform.rotation.eulerAngles.y;
-                shiftAngle = CompassShiftAngle;
-            }
+                blip.transform.localRotation = Quaternion.Euler(0, 0, -RadarHudLayout.HeadingDegrees);
 
             if (!updatePosition) return;
 
             float distance = Mathf.Sqrt(SqrPlanarDistance);
             bool exceedDistance = distance > OuterRange;
             if (showOutsideOfRange && exceedDistance)
-                distance = OuterRange + OutOfRangeOvershoot;
+                distance = RadarHudLayout.IsClassic ? OuterRange + OutOfRangeOvershoot : OuterRange;
 
             float offsetRadius = RangeToRadarFactor(distance);
-
-            Vector3 rotatedDirection = border.rotation * Vector3.forward;
-            float faceAngle = Mathf.Atan2(rotatedDirection.x, rotatedDirection.z);
             float targetAngle = Mathf.Atan2(blipPosition.x, blipPosition.z);
+            float eulerZ = RadarConfig.CompassEnabled.Value
+                ? PlayerTransform.rotation.eulerAngles.y : RadarHudLayout.HeadingDegrees;
 
             if (exceedDistance && !showInAllDirection &&
-                Mathf.Abs(eulerZ - targetAngle * Mathf.Rad2Deg) > OutOfRangeVisibleArc)
+                Mathf.Abs(Mathf.DeltaAngle(eulerZ, targetAngle * Mathf.Rad2Deg)) > OutOfRangeVisibleArc)
             {
                 Hide();
                 return;
             }
 
-            float bearing = targetAngle - faceAngle - shiftAngle;
+            float bearing = targetAngle - RadarHudLayout.CompassOffset;
+            float radius = offsetRadius * RadarHudLayout.FaceRadius;
+            Projection = radius > 0f ? (bearing, radius) : null;
             blip.transform.localPosition =
-                new Vector3(Mathf.Sin(bearing), Mathf.Cos(bearing), BlipDepth) * offsetRadius * RadarHudLayout.FaceRadius;
+                new Vector3(Mathf.Sin(bearing), Mathf.Cos(bearing), BlipDepth) * radius;
         }
     }
 }

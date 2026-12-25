@@ -4,6 +4,13 @@ using UnityEngine;
 
 namespace Radar
 {
+    internal static class RadarStyle
+    {
+        public const string Phosphor = "Phosphor Green";
+        public const string Amber = "Amber Tactical";
+        public const string Classic = "Classic";
+    }
+
     /// <summary>
     /// Every BepInEx setting the radar exposes, grouped by the section it appears under in the F12 menu.
     /// </summary>
@@ -40,6 +47,7 @@ namespace Radar
         public static ConfigEntry<bool> LootValuePerSlot { get; private set; } = null!;
 
         // UI
+        public static ConfigEntry<string> Style { get; private set; } = null!;
         public static ConfigEntry<float> HudSize { get; private set; } = null!;
         public static ConfigEntry<float> BlipSize { get; private set; } = null!;
         public static ConfigEntry<float> DistanceScale { get; private set; } = null!;
@@ -62,59 +70,93 @@ namespace Radar
         public static ConfigEntry<Color> BackgroundColor { get; private set; } = null!;
         public static ConfigEntry<Color> MinefieldColor { get; private set; } = null!;
 
+        // Configuration Manager reads these public fields by name from ConfigDescription.Tags.
+        // These affect only F12. The section and key passed to BepInEx still identify the saved value.
+        private sealed class ConfigurationManagerAttributes
+        {
+            public string Category = "";
+            public string DispName = "";
+            public int Order;
+            public bool? IsAdvanced;
+        }
+
         public static void Bind(ConfigFile config)
         {
-            // Must come first: every key below is resolved through the selected language.
+            // The language has to be bound first, even though it appears last in the Radar group.
+            var languageMenu = new ConfigurationManagerAttributes { DispName = "Language", Order = int.MinValue };
             Language = config.Bind(BaseSection, "Language", "EN",
-                new ConfigDescription("Preferred language, if not available will tried English",
-                    new AcceptableValueList<string>("EN", "ZH", "RU", "KO")));
+                new ConfigDescription("Restart the game to apply the menu language.",
+                    new AcceptableValueList<string>("EN", "ZH", "RU", "KO"), languageMenu));
 
-            Enabled = config.Bind(BaseSection, Key("radar_enable"), true);
-            ToggleRadarKey = config.Bind(BaseSection, Key("radar_enable_shortcut"), new KeyboardShortcut(KeyCode.F10));
-            PulseEnabled = config.Bind(BaseSection, Key("radar_pulse_enable"), true, Key("radar_pulse_enable_info"));
-            FireModeEnabled = config.Bind(BaseSection, Key("radar_fire_mode_enable"), false, Key("radar_fire_mode_enable_info"));
-            CompassEnabled = config.Bind(BaseSection, Key("radar_compass_enable"), false, Key("radar_compass_enable_info"));
-            MinefieldEnabled = config.Bind(BaseSection, Key("radar_minefield_enable"), false, Key("radar_minefield_enable_info"));
-            ExfilEnabled = config.Bind(BaseSection, Key("radar_exfil_enable"), false, Key("radar_exfil_enable_info"));
+            var group = Key("menu_radar");
+            languageMenu.Category = group;
+            int order = 0;
 
-            CorpseEnabled = config.Bind(AdvancedSection, Key("radar_corpse_enable"), false);
-            CorpseTypeEnabled = config.Bind(AdvancedSection, Key("radar_corpse_type_enable"), false);
-            ToggleCorpseKey = config.Bind(AdvancedSection, Key("radar_corpse_shortcut"), new KeyboardShortcut(KeyCode.F11));
-            LootEnabled = config.Bind(AdvancedSection, Key("radar_loot_enable"), false);
-            WishlistLootEnabled = config.Bind(AdvancedSection, Key("radar_wishlist_enable"), false);
-            ToggleLootKey = config.Bind(AdvancedSection, Key("radar_loot_shortcut"), new KeyboardShortcut(KeyCode.F9));
-            LootValuePerSlot = config.Bind(AdvancedSection, Key("radar_loot_per_slot"), false);
+            // F12 groups by first appearance, then sorts by descending Order within each group.
+            ConfigEntry<T> Option<T>(string section, string id, T value,
+                AcceptableValueBase? limits = null, bool advanced = false)
+            {
+                string key = Key(id);
+                var menu = new ConfigurationManagerAttributes
+                {
+                    Category = group,
+                    DispName = Locales.GetTranslatedString(id + "_label", key),
+                    Order = --order,
+                    IsAdvanced = advanced
+                };
+                string help = Locales.GetTranslatedString(id + "_info", "");
+                return config.Bind(section, key, value, new ConfigDescription(help, limits, menu));
+            }
 
-            HudSize = config.Bind(UiSection, Key("radar_hud_size"), 0.8f,
-                new ConfigDescription(Key("radar_hud_size_info"), new AcceptableValueRange<float>(0.0f, 1f)));
-            BlipSize = config.Bind(UiSection, Key("radar_blip_size"), 0.7f,
-                new ConfigDescription(Key("radar_blip_size_info"), new AcceptableValueRange<float>(0.0f, 1f)));
-            DistanceScale = config.Bind(UiSection, Key("radar_distance_scale"), 0.7f,
-                new ConfigDescription(Key("radar_distance_scale_info"), new AcceptableValueRange<float>(0.1f, 2f)));
-            HeightThreshold = config.Bind(UiSection, Key("radar_y_height_threshold"), 1f,
-                new ConfigDescription(Key("radar_y_height_threshold_info"), new AcceptableValueRange<float>(1f, 4f)));
-            OffsetX = config.Bind(UiSection, Key("radar_x_position"), 300,
-                new ConfigDescription(Key("radar_x_position_info"), new AcceptableValueRange<int>(0, 4000)));
-            OffsetY = config.Bind(UiSection, Key("radar_y_position"), 150,
-                new ConfigDescription(Key("radar_y_position_info"), new AcceptableValueRange<int>(0, 3000)));
-            OuterRange = config.Bind(UiSection, Key("radar_outer_range"), 128,
-                new ConfigDescription(Key("radar_outer_range_info"), new AcceptableValueRange<int>(32, 1024)));
-            InnerRange = config.Bind(UiSection, Key("radar_inner_range"), 0,
-                new ConfigDescription(Key("radar_inner_range_info"), new AcceptableValueRange<int>(0, 64)));
-            ScanInterval = config.Bind(UiSection, Key("radar_scan_interval"), 1f,
-                new ConfigDescription(Key("radar_scan_interval_info"), new AcceptableValueRange<float>(0.1f, 30f)));
-            LootThreshold = config.Bind(UiSection, Key("radar_loot_threshold"), 30000,
-                new ConfigDescription(Key("radar_loot_threshold_info"), new AcceptableValueRange<int>(5000, 200000)));
+            Enabled = Option(BaseSection, "radar_enable", true);
+            Style = Option(UiSection, "radar_style", RadarStyle.Phosphor,
+                new AcceptableValueList<string>(RadarStyle.Phosphor, RadarStyle.Amber, RadarStyle.Classic));
+            PulseEnabled = Option(BaseSection, "radar_pulse_enable", true);
+            CompassEnabled = Option(BaseSection, "radar_compass_enable", false, advanced: true);
 
-            BossColor = config.Bind(ColorSection, Key("radar_boss_blip_color"), new Color(1f, 0f, 0f));
-            ScavColor = config.Bind(ColorSection, Key("radar_scav_blip_color"), new Color(0f, 1f, 0f));
-            UsecColor = config.Bind(ColorSection, Key("radar_usec_blip_color"), new Color(1f, 1f, 0f));
-            BearColor = config.Bind(ColorSection, Key("radar_bear_blip_color"), new Color(1f, 0.5f, 0f));
-            LootColor = config.Bind(ColorSection, Key("radar_loot_blip_color"), new Color(0.9f, 0.5f, 0.5f));
-            WishlistLootColor = config.Bind(ColorSection, Key("radar_wishlist_loot_blip_color"), new Color(0.9f, 0.8f, 0.5f));
-            CorpseColor = config.Bind(ColorSection, Key("radar_corpse_blip_color"), new Color(0.5f, 0.5f, 0.5f));
-            BackgroundColor = config.Bind(ColorSection, Key("radar_background_color"), new Color(0f, 0.7f, 0.85f));
-            MinefieldColor = config.Bind(ColorSection, Key("radar_minefield_color"), new Color(0.7f, 0.7f, 0.7f, 0.3f));
+            group = Key("menu_layout");
+            HudSize = Option(UiSection, "radar_hud_size", 0.8f, new AcceptableValueRange<float>(0f, 1f));
+            BlipSize = Option(UiSection, "radar_blip_size", 0.7f, new AcceptableValueRange<float>(0f, 1f));
+            OffsetX = Option(UiSection, "radar_x_position", 300, new AcceptableValueRange<int>(0, 4000));
+            OffsetY = Option(UiSection, "radar_y_position", 150, new AcceptableValueRange<int>(0, 3000));
+
+            group = Key("menu_scan");
+            OuterRange = Option(UiSection, "radar_outer_range", 128, new AcceptableValueRange<int>(32, 1024));
+            ScanInterval = Option(UiSection, "radar_scan_interval", 1f, new AcceptableValueRange<float>(0.1f, 30f));
+            InnerRange = Option(UiSection, "radar_inner_range", 0, new AcceptableValueRange<int>(0, 64), advanced: true);
+            DistanceScale = Option(UiSection, "radar_distance_scale", 0.7f, new AcceptableValueRange<float>(0.1f, 2f), advanced: true);
+            HeightThreshold = Option(UiSection, "radar_y_height_threshold", 1f, new AcceptableValueRange<float>(1f, 4f), advanced: true);
+
+            group = Key("menu_markers");
+            FireModeEnabled = Option(BaseSection, "radar_fire_mode_enable", false);
+            CorpseEnabled = Option(AdvancedSection, "radar_corpse_enable", false);
+            CorpseTypeEnabled = Option(AdvancedSection, "radar_corpse_type_enable", false, advanced: true);
+            ExfilEnabled = Option(BaseSection, "radar_exfil_enable", false);
+            MinefieldEnabled = Option(BaseSection, "radar_minefield_enable", false);
+
+            group = Key("menu_loot");
+            LootEnabled = Option(AdvancedSection, "radar_loot_enable", false);
+            LootThreshold = Option(UiSection, "radar_loot_threshold", 30000, new AcceptableValueRange<int>(5000, 200000));
+            LootValuePerSlot = Option(AdvancedSection, "radar_loot_per_slot", false);
+            WishlistLootEnabled = Option(AdvancedSection, "radar_wishlist_enable", false);
+
+            group = Key("menu_keys");
+            ToggleRadarKey = Option(BaseSection, "radar_enable_shortcut", new KeyboardShortcut(KeyCode.F10));
+            ToggleLootKey = Option(AdvancedSection, "radar_loot_shortcut", new KeyboardShortcut(KeyCode.F9));
+            ToggleCorpseKey = Option(AdvancedSection, "radar_corpse_shortcut", new KeyboardShortcut(KeyCode.F11));
+
+            group = Key("menu_dot_colors");
+            UsecColor = Option(ColorSection, "radar_usec_blip_color", new Color(1f, 1f, 0f));
+            BearColor = Option(ColorSection, "radar_bear_blip_color", new Color(1f, 0.5f, 0f));
+            ScavColor = Option(ColorSection, "radar_scav_blip_color", new Color(0f, 1f, 0f));
+            BossColor = Option(ColorSection, "radar_boss_blip_color", new Color(1f, 0f, 0f));
+            CorpseColor = Option(ColorSection, "radar_corpse_blip_color", new Color(0.5f, 0.5f, 0.5f));
+            LootColor = Option(ColorSection, "radar_loot_blip_color", new Color(0.9f, 0.5f, 0.5f));
+            WishlistLootColor = Option(ColorSection, "radar_wishlist_loot_blip_color", new Color(0.9f, 0.8f, 0.5f));
+
+            group = Key("menu_other_colors");
+            MinefieldColor = Option(ColorSection, "radar_minefield_color", new Color(0.7f, 0.7f, 0.7f, 0.3f), advanced: true);
+            BackgroundColor = Option(ColorSection, "radar_background_color", new Color(0f, 0.7f, 0.85f), advanced: true);
         }
 
         private static string Key(string id) => Locales.GetTranslatedString(id);
