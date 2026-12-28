@@ -1,68 +1,88 @@
-using Il2CppInterop.Runtime.Attributes;
-using System.Collections.Generic;
+using Il2CppInterop.Runtime;
+using System;
 using UnityEngine;
 using UnityEngine.UI;
+using GroundPoint = System.Numerics.Vector2;
+using Object = UnityEngine.Object;
 
 namespace Radar
 {
-    /// <summary>
-    /// A filled UI polygon with a feathered edge, used to shade minefield footprints on the radar face.
-    /// </summary>
-    public class PolygonGraphic : Graphic
+    /// <summary>Draw all visible fields in one UI mesh, underneath the blips.</summary>
+    internal sealed class PolygonGraphic
     {
-        public PolygonGraphic(System.IntPtr pointer) : base(pointer) { }
+        private readonly CanvasRenderer _renderer;
+        private readonly Mesh _mesh = new Mesh();
+        private readonly VertexHelper _vertices = new VertexHelper();
+        private bool _visible;
 
-        /// <summary>Width of the alpha falloff around the polygon, in pixels.</summary>
-        public float edgeFade = 8f;
-
-        /// <summary>Reused across rebuilds so a per-frame polygon update does not allocate.</summary>
-        private readonly List<Vector2> _points = new List<Vector2>();
-
-        [HideFromIl2Cpp]
-        public void UpdatePolygon(IList<Vector2> newPoints)
+        public PolygonGraphic()
         {
-            _points.Clear();
-            for (int i = 0; i < newPoints.Count; i++)
-                _points.Add(newPoints[i]);
-
-            SetVerticesDirty();
+            var obj = new GameObject("RadarMinefields", Il2CppType.Of<RectTransform>(), Il2CppType.Of<CanvasRenderer>());
+            var rect = obj.GetComponent<RectTransform>();
+            rect.SetParent(RadarHudLayout.BorderTransform, false);
+            rect.SetAsFirstSibling();
+            rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0.5f, 0.5f);
+            rect.anchoredPosition = Vector2.zero;
+            rect.sizeDelta = RadarHudLayout.BorderTransform.sizeDelta;
+            _renderer = obj.GetComponent<CanvasRenderer>();
+            _mesh.MarkDynamic();
         }
 
-        public override void OnPopulateMesh(VertexHelper mesh)
+        public void Add(ReadOnlySpan<GroundPoint> points, Color color)
         {
-            mesh.Clear();
-            if (_points.Count < 3) return;
+            // The contact layer handles overlay heading. Compass mode needs the same offset as blips.
+            float sin = MathF.Sin(RadarHudLayout.CompassOffset);
+            float cos = MathF.Cos(RadarHudLayout.CompassOffset);
+            int first = _vertices.currentVertCount;
+            GroundPoint center = GroundPoint.Zero;
+            foreach (var point in points) center += point;
+            AddVertex(center / points.Length);
 
-            Vector2 centroid = Vector2.zero;
-            foreach (Vector2 point in _points)
-                centroid += point;
-            centroid /= _points.Count;
-
-            Color32 solid = color;
-            Color32 transparent = new Color(color.r, color.g, color.b, 0f);
-
-            // Vertex 0 is the opaque centre that every edge quad fans back to.
-            mesh.AddVert(centroid, solid, Vector4.zero);
-
-            for (int i = 0; i < _points.Count; i++)
+            for (int i = 0; i < points.Length; i++)
             {
-                Vector2 p1 = _points[i];
-                Vector2 p2 = _points[(i + 1) % _points.Count];
-
-                // Push each edge outwards along its centroid ray to build the fade skirt.
-                Vector2 outer1 = p1 + (p1 - centroid).normalized * edgeFade;
-                Vector2 outer2 = p2 + (p2 - centroid).normalized * edgeFade;
-
-                int i0 = mesh.currentVertCount;
-                mesh.AddVert(p1, solid, Vector4.zero);
-                mesh.AddVert(p2, solid, Vector4.zero);
-                mesh.AddVert(outer2, transparent, Vector4.zero);
-                mesh.AddVert(outer1, transparent, Vector4.zero);
-
-                mesh.AddTriangle(0, i0, i0 + 1);           // centre fan
-                mesh.AddTriangle(i0 + 1, i0 + 2, i0 + 3);  // feathered skirt
-                mesh.AddTriangle(i0 + 3, i0, i0 + 1);
+                GroundPoint a = points[i];
+                GroundPoint b = points[(i + 1) % points.Length];
+                // Distance scaling bends long straight edges. Sample them before projection.
+                int steps = Math.Max(1, (int)MathF.Ceiling(GroundPoint.Distance(a, b) * 8 / Target.OuterRange));
+                for (int j = 0; j < steps; j++)
+                    AddVertex(GroundPoint.Lerp(a, b, (float)j / steps));
             }
+
+            int last = _vertices.currentVertCount - 1;
+            for (int i = first + 1; i <= last; i++)
+                _vertices.AddTriangle(first, i, i == last ? first + 1 : i + 1);
+
+            void AddVertex(GroundPoint point)
+            {
+                float distance = point.Length();
+                float scale = distance > 0 ? RadarHudLayout.FaceRadius * Target.RangeToRadarFactor(distance) / distance : 0;
+                var position = new Vector3(point.X * cos - point.Y * sin, point.X * sin + point.Y * cos, 0);
+                _vertices.AddVert(position * scale, color, Vector4.zero);
+            }
+        }
+
+        public void Draw()
+        {
+            if (_vertices.currentVertCount == 0)
+            {
+                if (_visible) _renderer.Clear();
+                _visible = false;
+                return;
+            }
+
+            // Submit directly so drawing does not depend on which Graphic.OnPopulateMesh overload IL2CPP invokes.
+            _vertices.FillMesh(_mesh);
+            _vertices.Clear();
+            if (!_visible) _renderer.SetMaterial(Graphic.defaultGraphicMaterial, Texture2D.whiteTexture);
+            _renderer.SetMesh(_mesh);
+            _visible = true;
+        }
+
+        public void Destroy()
+        {
+            Object.Destroy(_renderer.gameObject);
+            Object.Destroy(_mesh);
+            _vertices.Dispose();
         }
     }
 }

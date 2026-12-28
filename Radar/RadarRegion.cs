@@ -1,98 +1,90 @@
-using Il2CppInterop.Runtime;
-using UnityEngine;
-using Object = UnityEngine.Object;
+using System;
+using System.Numerics;
 
 namespace Radar
 {
-    /// <summary>
-    /// A quadrilateral world area (currently only minefields) shaded onto the radar face.
-    /// Unlike a <see cref="Target"/> this projects all four corners, so the shape stays recognisable.
-    /// </summary>
-    public class RadarRegion
+    /// <summary>Convex minefield footprint in world X/Z coordinates.</summary>
+    internal sealed class RadarRegion
     {
-        private const int CornerCount = 4;
+        private const int Steps = 48;
+        private static readonly Vector2[] UnitCircle = CreateCircle();
+        private readonly Vector2[] _corners;
+        private readonly Vector2[] _normals = new Vector2[4];
 
-        /// <summary>Regions start fading out this far inside the outer range, in metres.</summary>
-        private const float FadeBand = 20f;
+        // Clipping a convex polygon against one line can add at most one vertex.
+        private readonly Vector2[] _a = new Vector2[Steps + 4];
+        private readonly Vector2[] _b = new Vector2[Steps + 4];
 
-        public static Color FillColor { get; set; }
-
-        private static Vector3 _playerPosition;
-
-        public static void SetPlayerPosition(Vector3 playerPosition) => _playerPosition = playerPosition;
-
-        private readonly GameObject _root;
-        private readonly PolygonGraphic _fill;
-        private readonly Vector3[] _worldCorners;
-        private readonly Vector3 _center;
-
-        /// <summary>Reused every frame so projecting the region does not allocate.</summary>
-        private readonly Vector2[] _radarCorners = new Vector2[CornerCount];
-
-        public RadarRegion(Vector3[] worldCorners)
+        public RadarRegion(Vector2[] corners)
         {
-            _worldCorners = worldCorners;
-
-            _center = Vector3.zero;
-            foreach (Vector3 corner in worldCorners)
-                _center += corner;
-            _center /= worldCorners.Length;
-
-            _root = new GameObject("RadarRegion", Il2CppType.Of<RectTransform>());
-            var rootRect = _root.GetComponent<RectTransform>();
-            rootRect.SetParent(RadarHudLayout.BorderTransform, false);
-            rootRect.localScale = Vector3.one;
-            rootRect.anchorMin = rootRect.anchorMax = rootRect.pivot = new Vector2(0.5f, 0.5f);
-            rootRect.anchoredPosition = Vector2.zero;
-
-            var fillObject = new GameObject("RadarRegionFill", Il2CppType.Of<RectTransform>(), Il2CppType.Of<CanvasRenderer>());
-            fillObject.transform.SetParent(_root.transform, false);
-
-            var fillRect = fillObject.GetComponent<RectTransform>();
-            fillRect.anchorMin = fillRect.anchorMax = fillRect.pivot = new Vector2(0.5f, 0.5f);
-            fillRect.anchoredPosition = Vector2.zero;
-            fillRect.sizeDelta = RadarHudLayout.BorderTransform.sizeDelta;
-
-            _fill = fillObject.AddComponent(typeof(PolygonGraphic)).Cast<PolygonGraphic>();
-
-            _fill.useLegacyMeshGeneration = false;
+            _corners = corners;
+            Vector2 center = (corners[0] + corners[2]) * 0.5f;
+            for (int i = 0; i < 4; i++)
+            {
+                Vector2 edge = corners[(i + 1) % 4] - corners[i];
+                Vector2 normal = Vector2.Normalize(new Vector2(-edge.Y, edge.X));
+                _normals[i] = Vector2.Dot(center - corners[i], normal) < 0 ? -normal : normal;
+            }
         }
 
-        public void UpdateVisual()
+        private static Vector2[] CreateCircle()
         {
-            for (int i = 0; i < CornerCount; i++)
-                _radarCorners[i] = WorldToRadarPosition(_worldCorners[i]);
-
-            float dx = _playerPosition.x - _center.x;
-            float dz = _playerPosition.z - _center.z;
-            float distance = Mathf.Sqrt(dx * dx + dz * dz);
-
-            Color color = FillColor;
-            color.a *= FadeAlpha(distance);
-            _fill.color = color;
-
-            _fill.UpdatePolygon(_radarCorners);
+            var points = new Vector2[Steps];
+            for (int i = 0; i < Steps; i++)
+            {
+                float angle = i * MathF.Tau / Steps;
+                points[i] = new Vector2(MathF.Sin(angle), MathF.Cos(angle));
+            }
+            return points;
         }
 
-        public void Destroy() => Object.Destroy(_root);
-
-        /// <summary>Smoothstep fade so a region dissolves rather than popping as it leaves radar range.</summary>
-        private static float FadeAlpha(float distance)
+        /// <summary>Clip the radar disk against the four sides, returning player-relative metres.</summary>
+        public ReadOnlySpan<Vector2> VisibleFootprint(Vector2 player, float range, out float distance)
         {
-            float fadeStart = Target.OuterRange - FadeBand;
-            if (distance <= fadeStart) return 1f;
+            // A long field can touch the player while its centre and all four corners are off radar.
+            float nearestSquared = float.PositiveInfinity;
+            bool inside = true;
+            for (int i = 0; i < 4; i++)
+            {
+                Vector2 offset = player - _corners[i];
+                if (Vector2.Dot(offset, _normals[i]) >= 0) continue;
+                inside = false;
+                Vector2 edge = _corners[(i + 1) % 4] - _corners[i];
+                float t = Math.Clamp(Vector2.Dot(offset, edge) / edge.LengthSquared(), 0f, 1f);
+                nearestSquared = MathF.Min(nearestSquared, (offset - edge * t).LengthSquared());
+            }
 
-            float t = Mathf.Clamp01((distance - fadeStart) / FadeBand);
-            return 1f - t * t * (3f - 2f * t);
-        }
+            distance = inside ? 0 : MathF.Sqrt(nearestSquared);
+            if (distance >= range) return default;
 
-        private static Vector2 WorldToRadarPosition(Vector3 worldPosition)
-        {
-            Vector3 relative = worldPosition - _playerPosition;
-            float distance = Mathf.Sqrt(relative.x * relative.x + relative.z * relative.z);
-            Vector2 direction = new Vector2(relative.x, relative.z).normalized;
+            var input = _a;
+            var output = _b;
+            int count = Steps;
+            for (int i = 0; i < count; i++)
+                input[i] = UnitCircle[i] * range;
 
-            return direction * RadarHudLayout.FaceRadius * Target.RangeToRadarFactor(distance);
+            for (int i = 0; i < 4; i++)
+            {
+                Vector2 origin = _corners[i] - player;
+                Vector2 normal = _normals[i];
+                int written = 0;
+                Vector2 previous = input[count - 1];
+                float from = Vector2.Dot(previous - origin, normal);
+                for (int j = 0; j < count; j++)
+                {
+                    Vector2 current = input[j];
+                    float to = Vector2.Dot(current - origin, normal);
+                    if ((from < 0 && to > 0) || (from > 0 && to < 0))
+                        output[written++] = Vector2.Lerp(previous, current, from / (from - to));
+                    if (to >= 0) output[written++] = current;
+                    previous = current;
+                    from = to;
+                }
+                if (written < 3) return default;
+                count = written;
+                (input, output) = (output, input);
+            }
+            return input.AsSpan(0, count);
         }
     }
 }

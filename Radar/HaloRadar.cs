@@ -51,8 +51,6 @@ namespace Radar
             _minefield = new MinefieldTracker(_gameWorld);
             _exfil = new ExfilTracker(_player, _layout);
 
-            RadarRegion.FillColor = RadarConfig.MinefieldColor.Value;
-
             _ready = true;
             RadarPlugin.Logger.LogInfo("Radar loaded");
         }
@@ -72,6 +70,7 @@ namespace Radar
 
             RadarPlugin.Instance.Config.SettingChanged -= OnSettingChanged;
             _loot.Clear();
+            _minefield.Clear();
         }
 
         private void Update()
@@ -142,7 +141,6 @@ namespace Radar
         {
             Target.SetPlayerTransform(_player.Transform);
             Target.SetRadarRange(RadarConfig.InnerRange.Value, RadarConfig.OuterRange.Value);
-            RadarRegion.SetPlayerPosition(_player.Transform.position);
 
             foreach (BlipPlayer blip in _players.Values)
                 blip.Update(positionUpdate);
@@ -188,8 +186,6 @@ namespace Radar
                 _minefield.Rebuild();
             else if (changed == RadarConfig.ExfilEnabled)
                 _exfil.Rebuild();
-            else if (changed == RadarConfig.MinefieldColor)
-                RadarRegion.FillColor = RadarConfig.MinefieldColor.Value;
             else if (changed == RadarConfig.LootEnabled || changed == RadarConfig.WishlistLootEnabled ||
                      changed == RadarConfig.LootValuePerSlot || changed == RadarConfig.LootThreshold)
                 RefreshLoot();

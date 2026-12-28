@@ -3,8 +3,9 @@
 	<PropertyGroup>
 		<TargetFramework>net10.0</TargetFramework>
 		<AssemblyName>Tyrian-Radar</AssemblyName>
-		<DependencyVersion>5.0.0</DependencyVersion>
-		<SptRoot Condition="'$(SptRoot)' == ''">E:\$(DependencyVersion)</SptRoot>
+		<DependencyVersion>5.0.1</DependencyVersion>
+		<!-- The default installation is updated in place across SPT releases. -->
+		<SptRoot Condition="'$(SptRoot)' == ''">E:\5.0.0</SptRoot>
 		<BepInExDir>$(SptRoot)\BepInEx</BepInExDir>
 		<SptPlugins>$(BepInExDir)\plugins\sptushonka</SptPlugins>
 		<Nullable>enable</Nullable>

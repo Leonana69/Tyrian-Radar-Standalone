@@ -1,10 +1,10 @@
-# Tyrian Radar for SPT 5.0.0
+# Tyrian Radar for SPT 5.0.1
 
-This build targets the SPTushonka 5.0.0 client with BepInEx 6 IL2CPP and .NET 10. The old .NET Framework 4.x plugin and its reference DLLs are incompatible with this client.
+This build targets the SPTushonka 5.0.1 client with BepInEx 6 IL2CPP and .NET 10. The old .NET Framework 4.x plugin and its reference DLLs are incompatible with this client.
 
 ## Build
 
-Install the .NET 10 SDK and launch the SPT client once to generate `BepInEx\interop\Assembly-CSharp.dll`. The project reads references directly from the installation under `E:\5.0.0` by default.
+Install the .NET 10 SDK and launch the SPT 5.0.1 client once to generate `BepInEx\interop\Assembly-CSharp.dll`. The default build path is `E:\5.0.0` for an installation updated in place to 5.0.1.
 
 ```powershell
 dotnet build Radar.sln -c Release

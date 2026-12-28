@@ -7,7 +7,7 @@ using Radar.Patches;
 namespace Radar
 {
     [BepInPlugin(PluginMetadata.Guid, PluginMetadata.Name, PluginMetadata.Version)]
-    [BepInDependency("com.sptushonka.core", "5.0.0")]
+    [BepInDependency("com.sptushonka.core", "5.0.1")]
     public class RadarPlugin : BasePlugin
     {
         internal static RadarPlugin Instance { get; private set; } = null!;
@@ -20,7 +20,6 @@ namespace Radar
 
             ClassInjector.RegisterTypeInIl2Cpp<HaloRadar>();
             ClassInjector.RegisterTypeInIl2Cpp<InRaidRadarManager>();
-            ClassInjector.RegisterTypeInIl2Cpp<PolygonGraphic>();
 
             new GameStartPatch().Enable();
             new PlayerOnMakingShotPatch().Enable();

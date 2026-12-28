@@ -1,7 +1,9 @@
 using EFT;
 using EFT.Interactive;
+using Il2CppInterop.Runtime;
 using System.Collections.Generic;
 using UnityEngine;
+using GroundPoint = System.Numerics.Vector2;
 
 namespace Radar
 {
@@ -10,9 +12,13 @@ namespace Radar
     /// </summary>
     internal sealed class MinefieldTracker
     {
+        private const float FadeBand = 20f;
         private readonly GameWorld _gameWorld;
         private readonly List<BlipOther> _blips = new List<BlipOther>();
         private readonly List<RadarRegion> _regions = new List<RadarRegion>();
+        private PolygonGraphic? _overlay;
+        private float? _retryAt;
+        private bool _loggedVisibleField;
 
         public MinefieldTracker(GameWorld gameWorld)
         {
@@ -35,20 +41,46 @@ namespace Radar
                 }
             }
 
-            // Generated IL2CPP wrappers expose the zone fields as properties. The managed
-            // wrapper can be a BorderZone even when the native instance is a Minefield.
-            if (_gameWorld.BorderZones is not { } zones) return;
-            foreach (var zone in zones)
+            FindFields();
+            if (_regions.Count == 0) _retryAt = Time.unscaledTime + 3f;
+        }
+
+        private void FindFields()
+        {
+            var zones = _gameWorld.BorderZones;
+            if (zones != null)
             {
-                if (zone != null && zone.TryCast<Minefield>() != null)
-                    _regions.Add(new RadarRegion(BuildCorners(zone)));
+                foreach (var zone in zones)
+                    if (zone != null && zone.TryCast<Minefield>() is { } field)
+                        AddField(field);
             }
+
+            // Some raids initialize the HUD before GameWorld has registered its border zones.
+            bool useScene = _regions.Count == 0;
+            if (useScene)
+            {
+                foreach (var obj in UnityEngine.Object.FindObjectsByType(Il2CppType.Of<Minefield>(), FindObjectsSortMode.None))
+                    if (obj != null) AddField(obj.Cast<Minefield>());
+            }
+
+            if (_regions.Count > 0) _overlay = new PolygonGraphic();
+            RadarPlugin.Logger.LogInfo($"Minefields: {_regions.Count} regions, {_blips.Count} individual mines, " +
+                $"{zones?.Length ?? 0} border zones, scene fallback: {useScene}.");
+        }
+
+        private void AddField(Minefield field)
+        {
+            var corners = BuildCorners(field);
+            if (corners != null) _regions.Add(new RadarRegion(corners));
+            else RadarPlugin.Logger.LogWarning($"Skipped minefield with invalid bounds: {field.name}");
         }
 
         public void Clear()
         {
-            foreach (RadarRegion region in _regions)
-                region.Destroy();
+            _retryAt = null;
+            _loggedVisibleField = false;
+            _overlay?.Destroy();
+            _overlay = null;
 
             foreach (BlipOther blip in _blips)
                 blip.DestroyBlip();
@@ -59,11 +91,37 @@ namespace Radar
 
         public void Render()
         {
+            if (_retryAt is float retryAt && Time.unscaledTime >= retryAt)
+            {
+                _retryAt = null;
+                FindFields();
+            }
+
             foreach (BlipOther blip in _blips)
                 blip.Update();
 
+            if (_overlay == null) return;
+            Vector3 position = Target.PlayerTransform.position;
+            var player = new GroundPoint(position.x, position.z);
+            float range = Target.OuterRange;
+            float nearest = float.PositiveInfinity;
             foreach (RadarRegion region in _regions)
-                region.UpdateVisual();
+            {
+                var points = region.VisibleFootprint(player, range, out float distance);
+                if (points.IsEmpty) continue;
+
+                Color color = RadarConfig.MinefieldColor.Value;
+                nearest = Mathf.Min(nearest, distance);
+                float t = Mathf.Clamp01((range - distance) / FadeBand);
+                color.a *= t * t * (3f - 2f * t);
+                _overlay.Add(points, color);
+            }
+            _overlay.Draw();
+            if (!_loggedVisibleField && nearest < range)
+            {
+                _loggedVisibleField = true;
+                RadarPlugin.Logger.LogInfo($"Minefield mesh submitted. Nearest field {nearest:F1} m, radar range {range:F0} m.");
+            }
         }
 
         /// <summary>
@@ -74,26 +132,32 @@ namespace Radar
         /// world units - x/y trim the +X/-X edges, z/w trim the +Z/-Z edges - which is what makes the
         /// lethal area smaller than the collider.
         /// </remarks>
-        private static Vector3[] BuildCorners(BorderZone zone)
+        private static GroundPoint[]? BuildCorners(BorderZone zone)
         {
             var triggerZoneSettings = zone._triggerZoneSettings;
             var extents = zone._extents;
 
             Transform transform = zone.transform;
             Vector3 scale = transform.lossyScale;
+            if (scale.x == 0 || scale.z == 0) return null;
 
-            float minX = -extents.x + triggerZoneSettings.y / scale.x;
-            float maxX = extents.x - triggerZoneSettings.x / scale.x;
-            float minZ = -extents.z + triggerZoneSettings.w / scale.z;
-            float maxZ = extents.z - triggerZoneSettings.z / scale.z;
+            float minX = -extents.x + triggerZoneSettings.y / Mathf.Abs(scale.x);
+            float maxX = extents.x - triggerZoneSettings.x / Mathf.Abs(scale.x);
+            float minZ = -extents.z + triggerZoneSettings.w / Mathf.Abs(scale.z);
+            float maxZ = extents.z - triggerZoneSettings.z / Mathf.Abs(scale.z);
 
+            if (minX >= maxX || minZ >= maxZ) return null;
             return new[]
             {
-                transform.TransformPoint(new Vector3(minX, 0, minZ)),
-                transform.TransformPoint(new Vector3(minX, 0, maxZ)),
-                transform.TransformPoint(new Vector3(maxX, 0, maxZ)),
-                transform.TransformPoint(new Vector3(maxX, 0, minZ)),
+                Corner(minX, minZ), Corner(minX, maxZ),
+                Corner(maxX, maxZ), Corner(maxX, minZ),
             };
+
+            GroundPoint Corner(float x, float z)
+            {
+                Vector3 world = transform.TransformPoint(new Vector3(x, 0, z));
+                return new GroundPoint(world.x, world.z);
+            }
         }
     }
 }
